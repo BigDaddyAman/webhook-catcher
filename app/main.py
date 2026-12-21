@@ -427,14 +427,37 @@ async def get_logs(
         raise HTTPException(500, "Unable to retrieve logs") from None
 
 
+def export_record(row):
+    webhook_id, timestamp, headers, body = row
+    return {
+        "id": webhook_id,
+        "timestamp": timestamp,
+        "headers": sanitize_headers(json.loads(headers)),
+        "body": display_body(body),
+    }
+
+
+@app.get("/export/{webhook_id}")
+async def export_webhook(webhook_id: int, _: bool = Depends(verify_frontend_password)):
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        row = conn.execute(
+            "SELECT id, timestamp, headers, body FROM webhooks WHERE id = ?",
+            (webhook_id,),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(404, "Webhook not found")
+    return Response(
+        content=json.dumps(export_record(row), indent=2, ensure_ascii=False),
+        media_type="application/json",
+        headers={"Content-Disposition": f"attachment; filename=webhook-{webhook_id}.json"},
+    )
+
+
 @app.get("/export")
 async def export_logs(request: Request, format: Literal["json", "csv"] = "json", _: bool = Depends(verify_frontend_password)):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("SELECT * FROM webhooks ORDER BY timestamp DESC")
-    logs = [{"id": row[0], "timestamp": row[1], "headers": sanitize_headers(json.loads(row[2])), "body": display_body(row[3])}
-            for row in c.fetchall()]
-    conn.close()
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        rows = conn.execute("SELECT id, timestamp, headers, body FROM webhooks ORDER BY timestamp DESC")
+        logs = [export_record(row) for row in rows]
 
     if format == "csv":
         output = StringIO()
