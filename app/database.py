@@ -35,17 +35,20 @@ async def prune(conn):
                 return
 
 
-async def cleanup_loop(conn):
+async def cleanup_loop(conn, on_change):
     while True:
         await asyncio.sleep(CLEANUP_INTERVAL)
         try:
+            before = conn.total_changes
             await prune(conn)
+            if conn.total_changes != before:
+                on_change()
         except sqlite3.Error:
             logging.getLogger(__name__).error("Webhook retention cleanup failed")
 
 
 @asynccontextmanager
-async def writer(path):
+async def writer(path, on_change):
     await asyncio.to_thread(os.makedirs, os.path.dirname(path), exist_ok=True)
     async with aiosqlite.connect(path, timeout=5, isolation_level=None) as conn:
         async with conn.execute("PRAGMA journal_mode=WAL") as cursor:
@@ -63,7 +66,7 @@ async def writer(path):
         cleanup = None
         if RETENTION_DAYS:
             await prune(conn)
-            cleanup = asyncio.create_task(cleanup_loop(conn))
+            cleanup = asyncio.create_task(cleanup_loop(conn, on_change))
         try:
             yield conn
         finally:

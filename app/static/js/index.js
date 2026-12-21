@@ -19,7 +19,6 @@
             
             loadConfigStatus();
             
-            setInterval(loadConfigStatus, 30000);
         });
 
         function copyWebhookUrl() {

@@ -16,7 +16,7 @@ Replay, filter, and forward webhooks in real time with zero config.
 
 ## Features
 
-- Capture and view incoming webhooks in real time
+- Live updates over Server-Sent Events with automatic polling fallback
 - Search, filter, and export webhook logs
 - Replay webhooks to any target URL
 - Multi-service ready: forward webhooks to your own bot/service
@@ -198,6 +198,12 @@ When `FRONTEND_PASSWORD` is set, accessing protected routes will prompt your bro
 ---
 
 ## Advanced Features
+
+### Live updates
+
+Both log pages listen on `/sse/webhooks` using the dashboard's access controls. A change notification refreshes the current filtered view. Loading extra pages or editing a replay URL pauses refreshes. Reconnecting fetches the latest records. After five failed connections the page polls every 10 seconds.
+
+The stream sends a heartbeat every 30 seconds when idle. Changes from another worker sharing the SQLite file can take until a heartbeat to appear.
 
 ### Multi-Service Architecture
 - **Internal networking**: Link your own service using `FORWARD_WEBHOOK_URL`

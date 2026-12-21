@@ -37,17 +37,26 @@ class RejectCookies(DefaultCookiePolicy):
         return False
 
 
+def notify_logs_changed():
+    previous = app.state.log_change
+    app.state.log_change = asyncio.Event()
+    previous.set()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.log_change = asyncio.Event()
     app.state.window = None
     app.state.counts = {}
     app.state.export_slots = asyncio.Semaphore(4)
     limits = httpx.Limits(max_connections=32, max_keepalive_connections=8)
-    async with database.writer(DB_PATH) as writer, httpx.AsyncClient(
+    async with database.writer(DB_PATH, notify_logs_changed) as writer, httpx.AsyncClient(
         timeout=httpx.Timeout(10, connect=5, pool=5), limits=limits, follow_redirects=False
     ) as client:
         client.cookies.jar.set_policy(RejectCookies())
         app.state.writer = writer
+        app.state.data_version = await writer.execute_fetchall("PRAGMA data_version")
+        app.state.last_version_check = time.monotonic()
         app.state.forward_client = client
         yield
 
@@ -186,6 +195,40 @@ async def database_error(request: Request, error: sqlite3.OperationalError):
 async def home(request: Request, _: bool = Depends(verify_frontend_password)):
     return templates.TemplateResponse(request, "index.html", {"request": request})
 
+
+async def check_external_writes():
+    now = time.monotonic()
+    if now - app.state.last_version_check < 25:
+        return
+    app.state.last_version_check = now
+    version = await app.state.writer.execute_fetchall("PRAGMA data_version")
+    if version != app.state.data_version:
+        app.state.data_version = version
+        notify_logs_changed()
+
+
+async def log_events():
+    change = app.state.log_change
+    yield "event: ready\ndata: {}\n\n"
+    while True:
+        try:
+            await asyncio.wait_for(change.wait(), timeout=30)
+        except TimeoutError:
+            await check_external_writes()
+            yield "event: ping\ndata: {}\n\n"
+            continue
+        change = app.state.log_change
+        yield "event: changed\ndata: {}\n\n"
+
+
+@app.get("/sse/webhooks")
+async def webhook_updates(_: bool = Depends(verify_frontend_password)):
+    return StreamingResponse(
+        log_events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
 @app.get("/healthz")
 def health_check():
     """Simple health check endpoint"""
@@ -279,6 +322,7 @@ async def capture_webhook(headers: dict, body: bytes, original_url: str):
         "INSERT INTO webhooks (timestamp, headers, body) VALUES (?, ?, ?)",
         (timestamp, json.dumps(sanitize_headers(headers)), stored_body),
     )
+    notify_logs_changed()
 
     forwarding_result = None
     if FORWARD_WEBHOOK_URL:
@@ -590,6 +634,7 @@ async def replay_webhook(
 @app.post("/clear")
 async def clear_logs(_=Depends(require_admin)):
     await app.state.writer.execute("DELETE FROM webhooks")
+    notify_logs_changed()
     return {"status": "cleared"}
 
 @app.get("/config")
