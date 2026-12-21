@@ -36,7 +36,9 @@ venv.bak/
 !.env.example
 
 # Database files
+/app/data/
 *.db
+*.db-journal
 *.db-wal
 *.db-shm
 *.sqlite

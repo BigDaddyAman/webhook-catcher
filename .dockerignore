@@ -1,0 +1,13 @@
+**
+!requirements.txt
+!app/
+app/**
+!app/*.py
+!app/templates/
+!app/templates/**
+!app/static/
+!app/static/**
+**/__pycache__/
+**/.env*
+**/*.db
+**/*.db-*
