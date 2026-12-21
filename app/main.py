@@ -23,8 +23,10 @@ import secrets
 
 if __package__:
     from . import database
+    from .static_assets import MANIFEST_URL, STATIC_DIR, asset, manifest
 else:
     import database
+    from static_assets import MANIFEST_URL, STATIC_DIR, asset, manifest
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -63,9 +65,15 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Webhook Catcher", lifespan=lifespan)
 
+
+@app.api_route(MANIFEST_URL, methods=["GET", "HEAD"], include_in_schema=False)
+def web_manifest():
+    return Response(content=manifest()[1], media_type="application/manifest+json")
+
+
 app.mount(
     "/static",
-    StaticFiles(directory=os.path.join(BASE_DIR, "static")),
+    StaticFiles(directory=STATIC_DIR),
     name="static"
 )
 
@@ -73,6 +81,7 @@ templates = Jinja2Templates(
     directory=os.path.join(BASE_DIR, "templates")
 )
 
+templates.env.globals["asset"] = asset
 templates.env.filters["tojson"] = lambda value, indent=2: json.dumps(value, indent=indent)
 
 SENSITIVE_HEADERS = {
@@ -192,7 +201,7 @@ async def database_error(request: Request, error: sqlite3.OperationalError):
 
 
 @app.get("/", response_class=HTMLResponse)
-async def home(request: Request, _: bool = Depends(verify_frontend_password)):
+def home(request: Request, _: bool = Depends(verify_frontend_password)):
     return templates.TemplateResponse(request, "index.html", {"request": request})
 
 

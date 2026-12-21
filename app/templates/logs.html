@@ -1,6 +1,6 @@
 {% extends "shell.html" %}
 {% block title %}Event log | Webhook Catcher{% endblock %}
-{% block scripts %}<script defer src="/static/js/logs.js"></script>{% endblock %}
+{% block scripts %}<script defer src="{{ asset('/static/js/logs.js') }}"></script>{% endblock %}
 {% block content %}
     <div class="page-heading">
         <div>
