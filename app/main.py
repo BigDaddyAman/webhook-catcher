@@ -16,6 +16,7 @@ from io import StringIO
 import time
 from contextlib import asynccontextmanager
 from http.cookiejar import DefaultCookiePolicy
+from textwrap import indent
 from typing import Literal
 import logging
 import secrets
@@ -474,7 +475,10 @@ async def export_snapshot(_: bool = Depends(verify_frontend_password)):
 
 def encode_batch(rows, format):
     if format == "json":
-        return ",\n".join(json.dumps(export_record(row), ensure_ascii=False) for row in rows)
+        return ",\n".join(
+            indent(json.dumps(export_record(row), indent=2, ensure_ascii=False), "  ")
+            for row in rows
+        )
     output = StringIO()
     writer = csv.DictWriter(output, fieldnames=["id", "timestamp", "headers", "body"])
     writer.writerows(export_record(row) for row in rows)
@@ -488,12 +492,12 @@ async def stream_export(conn, format):
         yield "[" if format == "json" else "id,timestamp,headers,body\r\n"
         first = True
         while rows := await cursor.fetchmany(8):
-            if format == "json" and not first:
-                yield ",\n"
+            if format == "json":
+                yield "\n" if first else ",\n"
             yield await asyncio.to_thread(encode_batch, rows, format)
             first = False
         if format == "json":
-            yield "]"
+            yield "]" if first else "\n]"
 
 
 @app.get("/export")
