@@ -93,7 +93,7 @@ graph TB
    ```
 
 3. **View and replay webhooks:**  
-   Open the web UI to see logs, search, export, or replay to another URL.
+   Open the web UI to see logs, search, export, or replay to a configured HTTPS destination.
 
 ---
 
@@ -112,36 +112,21 @@ graph TB
 |----------|-------------|----------|---------|
 | `FORWARD_WEBHOOK_URL` | Forward incoming webhooks to another service | No | - |
 | `FORWARD_WEBHOOK_TOKEN` | Authentication token for secure forwarding | No | - |
-| `ADMIN_TOKEN` | **Admin protection token for sensitive operations** | No | - |
+| `ADMIN_TOKEN` | Required to clear logs or replay events | No | Disabled |
+| `REPLAY_URLS` | Comma-separated list of exact HTTPS destinations | No | Disabled |
+| `MAX_BODY_BYTES` | Maximum request body in bytes | No | 1048576 |
+| `REQUESTS_PER_MINUTE` | Requests per client IP per worker | No | 120 |
 | `FRONTEND_PASSWORD` | **Password to protect the web UI from public access** | No | - |
 
 ### 🔒 Admin Protection (Production Feature)
 
-The `ADMIN_TOKEN` environment variable provides **production-grade security** for sensitive operations:
+Set a strong random `ADMIN_TOKEN` to enable `POST /clear` and `POST /replay/{id}`. Send it in the `X-Admin-Token` header. With no token configured, both operations return HTTP 403. With a token configured, missing or incorrect credentials return HTTP 401.
 
-#### Protected Operations:
-- **Clear all logs** (`POST /clear`)
-- **Replay webhooks** (`POST /replay/{id}`)
+Replay also requires `REPLAY_URLS`. For example, set `REPLAY_URLS=https://httpbin.org/post` to run the replay examples in this guide and SIMPLE_TESTING.md with synthetic events. Use destinations you trust with the full event body. The requested HTTPS URL must match an entry exactly, including the path and query. Redirects are disabled. Replay copies only Content-Type and Content-Language from stored headers.
 
-#### Security Modes:
+The receiver, test sender and authenticated replay share a fixed one-minute request budget per client IP in each worker. Exceeding the budget returns HTTP 429. Oversized bodies return HTTP 413. Both limits must be positive integers. Configure trusted proxy handling so the server sees the correct client IP.
 
-**1. No Protection (Development)**
-```bash
-# Leave ADMIN_TOKEN empty or unset
-ADMIN_TOKEN=""
-```
-- All operations are publicly accessible
-- Perfect for development and testing
-
-**2. Token Protection (Production)**
-```bash
-# Set a strong admin token
-ADMIN_TOKEN="your-secret-admin-token-123"
-```
-- Admin operations require authentication
-- Token can be provided via:
-  - Header: `X-Admin-Token: your-secret-admin-token-123`
-  - Query parameter: `?admin_token=your-secret-admin-token-123`
+The app masks known credential headers before storage and when displaying or exporting older events. Existing database rows retain their original values. Event bodies remain visible in logs and exports. Set `FRONTEND_PASSWORD` to restrict access.
 
 #### Usage Examples:
 
@@ -150,14 +135,13 @@ ADMIN_TOKEN="your-secret-admin-token-123"
 # Via header (recommended)
 curl -X POST "https://your-app.railway.app/clear" \
   -H "X-Admin-Token: your-secret-admin-token-123"
-
-# Via query parameter
-curl -X POST "https://your-app.railway.app/clear?admin_token=your-secret-admin-token-123"
 ```
 
 **Replay webhook with admin token:**
 ```bash
-curl -X POST "https://your-app.railway.app/replay/1?target_url=https://httpbin.org/post" \
+curl -X POST "https://your-app.railway.app/replay/1" \
+  -H "Content-Type: application/json" \
+  -d '{"target_url":"https://httpbin.org/post"}' \
   -H "X-Admin-Token: your-secret-admin-token-123"
 ```
 
@@ -170,7 +154,6 @@ curl https://your-app.railway.app/healthz
 #### Security Best Practices:
 - Use a strong, random token (minimum 20 characters)
 - Keep the token secret and rotate it regularly
-- Use headers instead of query parameters when possible
 - Enable admin protection for production deployments
 
 ### 🔐 Frontend Password Protection
