@@ -145,7 +145,8 @@
                     placeholder="🔍 Search logs..." 
                     class="px-3 py-2 border rounded-lg dark:bg-gray-700 dark:border-gray-600"
                     hx-get="/logs"
-                    hx-trigger="keyup changed delay:500ms"
+                    hx-trigger="input changed delay:500ms"
+                    hx-sync="#logs:replace"
                     hx-target="#logs">
             </div>
             <div class="flex flex-wrap gap-2">
@@ -169,7 +170,8 @@
              class="bg-white dark:bg-gray-800 rounded-lg shadow-md overflow-hidden"
              hx-get="/logs"
              hx-include="input[name='search']"
-             hx-trigger="load, every 5s[document.activeElement.type !== 'url']">
+             hx-sync="this:drop"
+             hx-trigger="load, every 5s[document.activeElement.type !== 'url' && !document.querySelector('[data-extra-page]')]">
             <div class="p-8 text-center text-gray-500 dark:text-gray-400">
                 <div class="animate-spin h-8 w-8 mx-auto mb-4">
                     <svg class="text-blue-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">

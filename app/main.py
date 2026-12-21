@@ -246,8 +246,18 @@ async def webhook(request: Request, body: bytes = Depends(limited_body)):
     return await capture_webhook(dict(request.headers), body, str(request.url.replace(query="")))
 
 
+def display_body(body: str | bytes) -> str:
+    if isinstance(body, bytes):
+        return "base64:" + base64.b64encode(body).decode("ascii")
+    return body
+
+
 async def capture_webhook(headers: dict, body: bytes, original_url: str):
-    body_str = body.decode("utf-8", errors="replace")
+    try:
+        stored_body = body if b"\x00" in body else body.decode("utf-8")
+    except UnicodeDecodeError:
+        stored_body = body
+    body_str = display_body(stored_body)
     try:
         json.loads(body_str)
         is_json = True
@@ -258,7 +268,7 @@ async def capture_webhook(headers: dict, body: bytes, original_url: str):
     with closing(sqlite3.connect(DB_PATH)) as conn, conn:
         conn.execute(
             "INSERT INTO webhooks (timestamp, headers, body) VALUES (?, ?, ?)",
-            (timestamp, json.dumps(sanitize_headers(headers)), body_str),
+            (timestamp, json.dumps(sanitize_headers(headers)), stored_body),
         )
 
     forwarding_result = None
@@ -281,6 +291,7 @@ def get_webhook_logs(offset: int = 0, limit: int = 20, search: str = None):
     try:
         search = (search or "").strip()
         if search:
+            conn.create_function("display_body", 1, display_body)
             conn.create_function("safe_headers", 1, lambda raw: json.dumps(sanitize_headers(json.loads(raw))))
             search_terms = [f"%{term}%" for term in search.split()]
             where_clauses = []
@@ -288,7 +299,7 @@ def get_webhook_logs(offset: int = 0, limit: int = 20, search: str = None):
             
             for term in search_terms:
                 where_clauses.extend([
-                    "body LIKE ?",
+                    "display_body(body) LIKE ?",
                     "safe_headers(headers) LIKE ?",
                     "timestamp LIKE ?"
                 ])
@@ -302,29 +313,29 @@ def get_webhook_logs(offset: int = 0, limit: int = 20, search: str = None):
             c.execute(f"""
                 SELECT * FROM webhooks 
                 WHERE {where_sql}
-                ORDER BY timestamp DESC LIMIT ? OFFSET ?
+                ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?
             """, params + [limit, offset])
         else:
             c.execute("SELECT COUNT(*) FROM webhooks")
             total_count = c.fetchone()[0]
             c.execute("""
                 SELECT * FROM webhooks 
-                ORDER BY timestamp DESC 
+                ORDER BY timestamp DESC, id DESC
                 LIMIT ? OFFSET ?
             """, (limit, offset))
         
-        logs = [
-            {
+        logs = []
+        for row in c.fetchall():
+            body = display_body(row[3])
+            logs.append({
                 "id": row[0],
                 "timestamp": format_timestamp(row[1]),  
                 "headers": sanitize_headers(json.loads(row[2])),
                 "metadata": extract_metadata(json.loads(row[2])),
-                "body": row[3],
-                "parsed_body": try_json(row[3]),
-                "matches": highlight_search_matches(row[3], search) if search else None
-            } 
-            for row in c.fetchall()
-        ]
+                "body": body,
+                "parsed_body": try_json(body),
+                "matches": highlight_search_matches(body, search) if search else None
+            })
         
         return logs, total_count, (offset + len(logs)) < total_count
         
@@ -421,7 +432,7 @@ async def export_logs(request: Request, format: Literal["json", "csv"] = "json",
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute("SELECT * FROM webhooks ORDER BY timestamp DESC")
-    logs = [{"id": row[0], "timestamp": row[1], "headers": sanitize_headers(json.loads(row[2])), "body": row[3]}
+    logs = [{"id": row[0], "timestamp": row[1], "headers": sanitize_headers(json.loads(row[2])), "body": display_body(row[3])}
             for row in c.fetchall()]
     conn.close()
 
@@ -567,7 +578,8 @@ async def list_webhooks(request: Request, limit: int = Query(50, ge=1, le=100), 
     for row in c.fetchall():
         webhook_id, timestamp, body, headers = row
         
-        body_preview = body[:100] + "..." if len(body) > 100 else body
+        preview = display_body(body)
+        body_preview = preview[:100] + "..." if len(preview) > 100 else preview
         
         headers_dict = json.loads(headers)
         content_type = headers_dict.get("content-type", "unknown")
@@ -577,7 +589,7 @@ async def list_webhooks(request: Request, limit: int = Query(50, ge=1, le=100), 
             "timestamp": timestamp,
             "body_preview": body_preview,
             "content_type": content_type,
-            "size_bytes": len(body.encode("utf-8"))
+            "size_bytes": len(body) if isinstance(body, bytes) else len(body.encode("utf-8"))
         })
     
     conn.close()

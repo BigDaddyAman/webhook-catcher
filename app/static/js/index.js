@@ -270,11 +270,11 @@
         });
 
         document.addEventListener('htmx:afterSwap', function(event) {
-            const target = event.detail.target;
+            const target = event.target;
             if (!target) return;
 
             const logCount = document.querySelector('.log-count');
-            const webhookItems = target.querySelectorAll('.webhook-item');
+            const webhookItems = document.querySelectorAll('#logs .webhook-item');
             if (logCount && webhookItems) {
                 const total = webhookItems.length;
                 logCount.textContent = `Showing ${total} log${total !== 1 ? 's' : ''}`;

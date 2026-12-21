@@ -1,3 +1,4 @@
+{% if offset == 0 %}
 <div class="p-6 border-b border-gray-200 dark:border-gray-700">
     <div class="flex items-center gap-4">
         <div class="p-3 bg-blue-50 dark:bg-blue-900/50 rounded-lg">
@@ -12,8 +13,9 @@
     </div>
 </div>
 
+{% endif %}
 {% if total_count > 0 and logs %}
-    <div class="divide-y divide-gray-200 dark:divide-gray-700">
+    <div class="divide-y divide-gray-200 dark:divide-gray-700"{% if offset %} data-extra-page{% endif %}>
         {% for log in logs %}
         <div class="webhook-item p-6 hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-all" data-id="{{ log.id }}">
             <div class="flex justify-between items-center mb-4">
@@ -71,9 +73,11 @@
     <div class="p-6 text-center border-t border-gray-200 dark:border-gray-700">
         <button 
             class="px-6 py-3 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition-colors inline-flex items-center gap-2"
-            hx-get="/logs?offset={{ offset + limit }}"
-            hx-target="#webhook-list"
-            hx-swap="beforeend">
+            hx-get="/logs?offset={{ offset + limit }}&amp;limit={{ limit }}"
+            hx-include="input[name='search']"
+            hx-sync="closest [hx-trigger]:replace"
+            hx-target="closest div"
+            hx-swap="outerHTML">
             <span>Load More</span>
             <span>↓</span>
         </button>
