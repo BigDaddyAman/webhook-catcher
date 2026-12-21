@@ -1,0 +1,30 @@
+<section class="activity" aria-labelledby="activity-title">
+    <div class="section-heading">
+        <h2 id="activity-title">Activity</h2>
+        <span id="update-status" class="connection" role="status">Connecting…</span>
+    </div>
+    <div class="activity-toolbar">
+        <input type="search" name="search" aria-label="Search webhook logs" placeholder="Search webhook logs"
+               hx-get="/logs"
+               hx-trigger="input changed delay:500ms"
+               hx-sync="#{{ list_id }}:replace"
+               hx-target="#{{ list_id }}">
+        <div class="actions">
+            <a class="button" href="/export?format=json">Export all JSON</a>
+            <a class="button" href="/export?format=csv">Export CSV</a>
+            <button type="button" class="button danger" onclick="clearLogsWithModal()">Clear logs</button>
+        </div>
+    </div>
+    <div id="log-error" class="log-error" role="alert" hidden>
+        <span>Couldn’t load webhook logs.</span>
+        <button type="button" class="button" hx-get="/logs" hx-target="#{{ list_id }}"
+                hx-include="input[name='search']" hx-sync="#{{ list_id }}:replace">Retry</button>
+    </div>
+    <div id="{{ list_id }}" class="event-list"
+         hx-get="/logs"
+         hx-include="input[name='search']"
+         hx-sync="this:drop"
+         hx-trigger="load, refreshLogs">
+        <div class="log-state" role="status">Loading webhook logs…</div>
+    </div>
+</section>

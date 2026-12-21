@@ -3,6 +3,7 @@
     const status = document.getElementById('update-status');
     const search = document.querySelector('input[name="search"]');
     const total = document.getElementById('total-count');
+    const logError = document.getElementById('log-error');
     let source;
     let timer;
     let watchdog;
@@ -11,13 +12,18 @@
     let refreshTimer;
     let lastId = 0;
 
+    function setStatus(message, state = '') {
+        status.textContent = message;
+        status.dataset.status = state;
+    }
+
     function refresh() {
         pending = true;
         if (refreshTimer) return;
         refreshTimer = setTimeout(() => {
             refreshTimer = null;
             if (list.querySelector('[data-extra-page]')) return;
-            if (list.querySelector('input[type="url"]:focus')) return;
+            if (list.querySelector('.event-actions :focus, .event-actions button:disabled')) return;
             if (list.matches('.htmx-request') || list.querySelector('.htmx-request') ||
                 search.matches('.htmx-request')) return;
             pending = false;
@@ -30,6 +36,8 @@
     });
 
     document.addEventListener('htmx:afterRequest', event => {
+        if (event.detail.target !== list && !list.contains(event.detail.target)) return;
+        logError.hidden = !event.detail.failed;
         if (event.detail.target !== list) return;
         if (!event.detail.successful) pending = true;
         if (pending && event.detail.successful) refresh();
@@ -53,7 +61,7 @@
     });
 
     function poll() {
-        status.textContent = 'Polling every 10s';
+        setStatus('Polling every 10s');
         refresh();
         timer = setInterval(refresh, 10000);
     }
@@ -63,7 +71,7 @@
         source.close();
         retries++;
         if (retries >= 5) return poll();
-        status.textContent = 'Reconnecting…';
+        setStatus('Reconnecting…');
         timer = setTimeout(connect, 1000 * 2 ** (retries - 1));
     }
 
@@ -74,16 +82,16 @@
 
     function connect() {
         if (!navigator.onLine) {
-            status.textContent = 'Offline';
+            setStatus('Offline', 'offline');
             return;
         }
         if (!window.EventSource) return poll();
-        status.textContent = retries ? 'Reconnecting…' : 'Connecting…';
+        setStatus(retries ? 'Reconnecting…' : 'Connecting…');
         source = new EventSource('/sse/webhooks');
         keepAlive();
         source.addEventListener('ready', () => {
             keepAlive();
-            status.textContent = 'Live';
+            setStatus('Live', 'live');
             refresh();
         });
         source.addEventListener('changed', () => {
@@ -109,7 +117,7 @@
 
     window.addEventListener('offline', () => {
         stop();
-        status.textContent = 'Offline';
+        setStatus('Offline', 'offline');
     });
     window.addEventListener('online', () => {
         stop();

@@ -1,32 +1,31 @@
         dayjs.extend(window.dayjs_plugin_relativeTime);
 
         document.addEventListener('DOMContentLoaded', function() {
-            const webhookUrl = document.getElementById('webhook-url');
-            const curlUrl = document.getElementById('curl-url');
-            if (webhookUrl) webhookUrl.textContent = window.location.origin + '/webhook';
-            if (curlUrl) curlUrl.textContent = window.location.origin;
-
-            const baseUrl = window.location.origin;
-            ['unix', 'windows', 'powershell'].forEach(type => {
-                const el = document.getElementById(`curl-url-${type}`);
-                if (el) el.textContent = baseUrl;
-            });
-
-            const webhookUrlDisplay = document.getElementById('webhook-url-display');
-            if (webhookUrlDisplay) {
-                webhookUrlDisplay.textContent = window.location.origin + '/webhook';
-            }
-            
+            const url = `${window.location.origin}/webhook`;
+            document.getElementById('webhook-url').textContent = url;
+            document.getElementById('curl-command').textContent =
+                `curl -X POST "${url}" -H "Content-Type: application/json" -d "{\\"event\\": \\"test\\"}"`;
             loadConfigStatus();
-            
         });
 
-        function copyWebhookUrl() {
-            const url = window.location.origin + '/webhook';
-            navigator.clipboard.writeText(url);
-            const btn = event.target;
-            btn.innerText = '✅ Copied!';
-            setTimeout(() => btn.innerText = '📋 Copy', 2000);
+        async function copyText(button, text) {
+            const label = button.textContent;
+            const status = document.getElementById('copy-status');
+            try {
+                await navigator.clipboard.writeText(text);
+                status.textContent = button.textContent = 'Copied';
+            } catch {
+                status.textContent = button.textContent = 'Copy failed';
+            }
+            button.disabled = true;
+            setTimeout(() => {
+                button.disabled = false;
+                button.textContent = label;
+            }, 2000);
+        }
+
+        function copyWebhookUrl(button) {
+            return copyText(button, document.getElementById('webhook-url').textContent);
         }
 
         function formatJSON(str) {
@@ -52,6 +51,7 @@
                 if (is401) {
                     console.log('401 detected, showing admin modal');
                     return new Promise((resolve, reject) => {
+                        const cancel = () => reject(new DOMException('Replay cancelled', 'AbortError'));
                         const retry = async () => {
                             try {
                                 console.log('Retrying operation with token:', currentAdminToken ? 'provided' : 'missing');
@@ -65,16 +65,15 @@
                                                  (retryError.message && retryError.message.includes('Admin token required'));
                                 
                                 if (isRetry401) {
-                                    alert('❌ Invalid admin token. Please try again.');
+                                    alert('Invalid admin token. Try again.');
                                     currentAdminToken = null;
-                                    showAdminModal(retry);
+                                    showAdminModal(retry, cancel);
                                 } else {
-                                    alert(`❌ ${operationName} failed: ${retryError.message}`);
                                     reject(retryError);
                                 }
                             }
                         };
-                        showAdminModal(retry);
+                        showAdminModal(retry, cancel);
                     });
                 } else {
                     throw error;
@@ -99,7 +98,7 @@
             }
 
 
-            btn.innerHTML = '⏳ Sending...';
+            btn.textContent = 'Sending…';
             btn.disabled = true;
 
             try {
@@ -143,34 +142,34 @@
                 }, 'Replay webhook');
                 
                 console.log('Replay successful');
-                btn.innerHTML = '✅ Sent!';
-                btn.className = 'px-4 py-2 bg-green-500 text-white rounded';
+                btn.textContent = 'Sent';
+                btn.dataset.state = 'success';
                 
             } catch (error) {
                 console.error('Final replay error:', error);
-                if (!error.status || error.status !== 401) {
-                    btn.innerHTML = '❌ Failed!';
-                    btn.className = 'px-4 py-2 bg-red-500 text-white rounded';
+                if (error.name !== 'AbortError') {
+                    btn.textContent = 'Failed';
+                    btn.dataset.state = 'error';
                     alert(`Replay failed: ${error.message}`);
                 }
             }
 
             setTimeout(() => {
                 btn.disabled = false;
-                btn.innerHTML = '🔄 Replay';
-                btn.className = 'px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600 transition';
+                btn.textContent = 'Replay';
+                delete btn.dataset.state;
             }, 2000);
         }
 
-        async function sendTestWebhook() {
+        async function sendTestWebhook(button) {
             const textarea = document.getElementById('test-payload');
-            let payload = textarea.value.trim();
+            const status = document.getElementById('test-status');
+            const payload = textarea.value.trim() || '{}';
+            button.disabled = true;
+            status.textContent = 'Sending test webhook…';
+            delete status.dataset.error;
             
             try {
-                if (!payload) {
-                    payload = '{}';
-                }
-                
                 JSON.parse(payload);
                 
                 const response = await fetch('/test', {
@@ -184,15 +183,17 @@
                     throw new Error(result.detail || 'Failed to send webhook');
                 }
                 
-                alert(`✅ Test webhook sent!\nStatus: ${result.response_status}\nURL: ${result.url}`);
+                status.textContent = `Test webhook received (HTTP ${result.response_status}).`;
                 
             } catch (error) {
                 if (error instanceof SyntaxError) {
-                    alert('❌ Invalid JSON format. Example: {"event": "test", "message": "Hello"}');
+                    status.textContent = 'Enter valid JSON or leave the payload blank.';
                 } else {
-                    alert(`❌ ${error.message || 'Failed to send test webhook'}`);
+                    status.textContent = error.message || 'Failed to send test webhook.';
                 }
-                console.error(error);
+                status.dataset.error = 'true';
+            } finally {
+                button.disabled = false;
             }
         }
 
@@ -235,28 +236,29 @@
         async function loadConfigStatus() {
             try {
                 const response = await fetch('/config');
+                if (!response.ok) throw new Error('Configuration unavailable');
                 const config = await response.json();
                 
                 document.getElementById('total-count').textContent = config.total_webhooks;
+                document.getElementById('forwarding-status').textContent =
+                    config.forwarding_enabled ? 'Forwarding enabled' : 'Forwarding disabled';
                 
                 const adminStatus = document.getElementById('admin-status');
                 if (config.admin_protection_enabled) {
                     adminStatus.classList.remove('hidden');
-                    adminStatus.classList.add('bg-yellow-100', 'text-yellow-800', 'dark:bg-yellow-900', 'dark:text-yellow-200');
                 } else {
                     adminStatus.classList.add('hidden');
                 }
                 
             } catch (error) {
                 console.error('Failed to load config:', error);
-                document.getElementById('total-count').textContent = '0';
+                document.getElementById('forwarding-status').textContent = 'Forwarding status unavailable';
             }
         }
 
         if (localStorage.getItem('darkMode') === null) {
             if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
                 document.documentElement.classList.add('dark');
-                localStorage.setItem('darkMode', 'true');
             }
         } else if (localStorage.getItem('darkMode') === 'true') {
             document.documentElement.classList.add('dark');
@@ -271,13 +273,6 @@
         document.addEventListener('htmx:afterSwap', function(event) {
             const target = event.target;
             if (!target) return;
-
-            const logCount = document.querySelector('.log-count');
-            const webhookItems = document.querySelectorAll('#logs .webhook-item');
-            if (logCount && webhookItems) {
-                const total = webhookItems.length;
-                logCount.textContent = `Showing ${total} log${total !== 1 ? 's' : ''}`;
-            }
 
             const searchTerm = document.querySelector('input[name="search"]')?.value;
             target.querySelectorAll('pre code').forEach((el) => {
@@ -297,28 +292,26 @@
             });
         });
 
-        function copyCurlCommand(type) {
-            const baseUrl = window.location.origin;
-            const curlCmd = `curl -X POST ${baseUrl}/webhook -H "Content-Type: application/json" -d "{\\"event\\": \\"test\\", \\"message\\": \\"Hello World\\"}"`;
-            
-            navigator.clipboard.writeText(curlCmd);
-            const btn = event.target;
-            btn.innerText = '✅ Copied!';
-            setTimeout(() => btn.innerText = '📋 Copy Command', 2000);
+        function copyCurlCommand(button) {
+            return copyText(button, document.getElementById('curl-command').textContent);
         }
 
         let currentAdminToken = null;
         let pendingAdminOperation = null;
+        let pendingAdminCancel = null;
+        const adminDialog = document.getElementById('admin-modal');
 
-        function showAdminModal(operation) {
+        function showAdminModal(operation, onCancel) {
             pendingAdminOperation = operation;
-            document.getElementById('admin-modal').classList.remove('hidden');
-            document.getElementById('admin-token-input').focus();
+            pendingAdminCancel = onCancel;
+            adminDialog.showModal();
         }
 
         function cancelAdminModal() {
-            document.getElementById('admin-modal').classList.add('hidden');
+            adminDialog.close();
             document.getElementById('admin-token-input').value = '';
+            pendingAdminCancel?.();
+            pendingAdminCancel = null;
             pendingAdminOperation = null;
             currentAdminToken = null;
         }
@@ -331,8 +324,9 @@
             }
             
             currentAdminToken = token;
-            document.getElementById('admin-modal').classList.add('hidden');
+            adminDialog.close();
             document.getElementById('admin-token-input').value = '';
+            pendingAdminCancel = null;
             
             if (pendingAdminOperation) {
                 const operation = pendingAdminOperation;
@@ -370,51 +364,35 @@
                             });
                             
                             if (retryResponse.ok) {
-                                alert('✅ Logs cleared successfully!');
-                                document.getElementById('logs').innerHTML = `
-                                    <div class="p-8 text-center text-gray-500 dark:text-gray-400">
-                                        <div class="text-6xl mb-4">📭</div>
-                                        <h3 class="text-xl font-bold mb-2">No webhooks yet</h3>
-                                        <p>Send a test webhook to get started!</p>
-                                    </div>
-                                `;
+                                alert('Logs cleared.');
+                                htmx.trigger('#logs', 'refreshLogs');
                                 loadConfigStatus();
                             } else {
-                                alert('❌ Clear failed - invalid admin token');
+                                alert('Could not clear the logs. Check your admin token.');
                             }
                         } catch (retryError) {
-                            alert('❌ Clear failed: ' + retryError.message);
+                            alert('Could not clear the logs. ' + retryError.message);
                         }
                     });
                     return; 
                 }
                 
                 if (response.ok) {
-                    alert('✅ Logs cleared successfully!');
-                    document.getElementById('logs').innerHTML = `
-                        <div class="p-8 text-center text-gray-500 dark:text-gray-400">
-                            <div class="text-6xl mb-4">📭</div>
-                            <h3 class="text-xl font-bold mb-2">No webhooks yet</h3>
-                            <p>Send a test webhook to get started!</p>
-                        </div>
-                    `;
+                    alert('Logs cleared.');
+                    htmx.trigger('#logs', 'refreshLogs');
                     loadConfigStatus();
                 } else {
-                    alert('❌ Clear failed: HTTP ' + response.status);
+                    alert('Could not clear the logs. HTTP ' + response.status);
                 }
                 
             } catch (error) {
                 console.error('Clear error:', error);
-                alert('❌ Network error: ' + error.message);
+                alert('Could not reach the server. ' + error.message);
             }
         }
 
-        document.addEventListener('keydown', function(e) {
-            if (e.key === 'Escape' && !document.getElementById('admin-modal').classList.contains('hidden')) {
-                cancelAdminModal();
-            }
-            if (e.key === 'Enter' && !document.getElementById('admin-modal').classList.contains('hidden')) {
-                submitAdminToken();
-            }
+        adminDialog.addEventListener('cancel', event => {
+            event.preventDefault();
+            cancelAdminModal();
         });
 

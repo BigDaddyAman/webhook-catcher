@@ -5,14 +5,17 @@
         function toggleDarkMode() {
             const html = document.documentElement;
             html.classList.toggle('dark');
-            document.body.classList.toggle('dark');
             localStorage.setItem('darkMode', html.classList.contains('dark'));
         }
 
-        if (localStorage.getItem('darkMode') === 'true') {
-            document.documentElement.classList.add('dark');
-            document.body.classList.add('dark');
-        }
+        const preferredTheme = matchMedia('(prefers-color-scheme: dark)');
+        const savedTheme = localStorage.getItem('darkMode');
+        document.documentElement.classList.toggle('dark', savedTheme === null ? preferredTheme.matches : savedTheme === 'true');
+        preferredTheme.addEventListener('change', event => {
+            if (localStorage.getItem('darkMode') === null) {
+                document.documentElement.classList.toggle('dark', event.matches);
+            }
+        });
         document.addEventListener('htmx:afterSwap', function(evt) {
             if (!evt.target) return;
             
@@ -40,6 +43,7 @@
                 if (is401) {
                     console.log('401 detected, showing admin modal');
                     return new Promise((resolve, reject) => {
+                        const cancel = () => reject(new DOMException('Replay cancelled', 'AbortError'));
                         const retry = async () => {
                             try {
                                 console.log('Retrying operation with token:', currentAdminToken ? 'provided' : 'missing');
@@ -53,16 +57,15 @@
                                                  (retryError.message && retryError.message.includes('Admin token required'));
                                 
                                 if (isRetry401) {
-                                    alert('❌ Invalid admin token. Please try again.');
+                                    alert('Invalid admin token. Try again.');
                                     currentAdminToken = null;
-                                    showAdminModal(retry);
+                                    showAdminModal(retry, cancel);
                                 } else {
-                                    alert(`❌ ${operationName} failed: ${retryError.message}`);
                                     reject(retryError);
                                 }
                             }
                         };
-                        showAdminModal(retry);
+                        showAdminModal(retry, cancel);
                     });
                 } else {
                     throw error;
@@ -91,7 +94,7 @@
                     return;
                 }
 
-                btn.innerHTML = '⏳ Sending...';
+                btn.textContent = 'Sending…';
                 btn.disabled = true;
                 
                 await executeAdminOperation(async (token) => {
@@ -134,40 +137,41 @@
                 }, 'Replay webhook');
                 
                 console.log('Replay successful');
-                btn.innerHTML = '✅ Sent!';
-                btn.classList.remove('bg-blue-500', 'bg-red-500');
-                btn.classList.add('bg-green-500');
+                btn.textContent = 'Sent';
+                btn.dataset.state = 'success';
                 
             } catch (error) {
                 console.error('Final replay error:', error);
-                if (!error.status || error.status !== 401) {
-                    btn.innerHTML = '❌ Failed!';
-                    btn.classList.remove('bg-blue-500', 'bg-green-500');
-                    btn.classList.add('bg-red-500');
+                if (error.name !== 'AbortError') {
+                    btn.textContent = 'Failed';
+                    btn.dataset.state = 'error';
                     alert(`Replay failed: ${error.message}`);
                 }
             }
             
             setTimeout(() => {
                 btn.disabled = false;
-                btn.innerHTML = '🔄 Replay';
-                btn.classList.remove('bg-green-500', 'bg-red-500');
-                btn.classList.add('bg-blue-500', 'hover:bg-blue-600');
+                btn.textContent = 'Replay';
+                delete btn.dataset.state;
             }, 2000);
         };
 
         let currentAdminToken = null;
         let pendingAdminOperation = null;
+        let pendingAdminCancel = null;
+        const adminDialog = document.getElementById('admin-modal');
 
-        function showAdminModal(operation) {
+        function showAdminModal(operation, onCancel) {
             pendingAdminOperation = operation;
-            document.getElementById('admin-modal').classList.remove('hidden');
-            document.getElementById('admin-token-input').focus();
+            pendingAdminCancel = onCancel;
+            adminDialog.showModal();
         }
 
         function cancelAdminModal() {
-            document.getElementById('admin-modal').classList.add('hidden');
+            adminDialog.close();
             document.getElementById('admin-token-input').value = '';
+            pendingAdminCancel?.();
+            pendingAdminCancel = null;
             pendingAdminOperation = null;
             currentAdminToken = null;
         }
@@ -180,8 +184,9 @@
             }
             
             currentAdminToken = token;
-            document.getElementById('admin-modal').classList.add('hidden');
+            adminDialog.close();
             document.getElementById('admin-token-input').value = '';
+            pendingAdminCancel = null;
             
             if (pendingAdminOperation) {
                 const operation = pendingAdminOperation;
@@ -219,28 +224,28 @@
                             });
                             
                             if (retryResponse.ok) {
-                                alert('✅ Logs cleared successfully!');
+                                alert('Logs cleared.');
                                 window.location.reload();
                             } else {
-                                alert('❌ Clear failed - invalid admin token');
+                                alert('Could not clear the logs. Check your admin token.');
                             }
                         } catch (retryError) {
-                            alert('❌ Clear failed: ' + retryError.message);
+                            alert('Could not clear the logs. ' + retryError.message);
                         }
                     });
                     return; 
                 }
                 
                 if (response.ok) {
-                    alert('✅ Logs cleared successfully!');
+                    alert('Logs cleared.');
                     window.location.reload();
                 } else {
-                    alert('❌ Clear failed: HTTP ' + response.status);
+                    alert('Could not clear the logs. HTTP ' + response.status);
                 }
                 
             } catch (error) {
                 console.error('Clear error:', error);
-                alert('❌ Network error: ' + error.message);
+                alert('Could not reach the server. ' + error.message);
             }
         };
 
@@ -252,18 +257,13 @@
                 const adminStatus = document.getElementById('admin-status');
                 if (config.admin_protection_enabled) {
                     adminStatus.classList.remove('hidden');
-                    adminStatus.classList.add('bg-yellow-100', 'text-yellow-800', 'dark:bg-yellow-900', 'dark:text-yellow-200');
                 }
             } catch (error) {
                 console.error('Failed to load config:', error);
             }
         });
 
-        document.addEventListener('keydown', function(e) {
-            if (e.key === 'Escape' && !document.getElementById('admin-modal').classList.contains('hidden')) {
-                cancelAdminModal();
-            }
-            if (e.key === 'Enter' && !document.getElementById('admin-modal').classList.contains('hidden')) {
-                submitAdminToken();
-            }
+        adminDialog.addEventListener('cancel', event => {
+            event.preventDefault();
+            cancelAdminModal();
         });
