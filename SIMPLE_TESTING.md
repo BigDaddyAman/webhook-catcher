@@ -1,377 +1,129 @@
-# Simple Testing Guide - Webhook Catcher
+# Testing Webhook Catcher
 
-Quick commands to test the webhook catcher deployment.
+If you just want to see whether Webhook Catcher works, open the dashboard and click **Send test webhook**. Leave the payload blank. A sample event should show up under **Activity**.
 
-**Replace `YOUR-DEPLOYMENT-URL` with your actual deployment URL**
+For the rest of these checks, use a local or staging instance with test data. Leave `FORWARD_WEBHOOK_URL` empty and set `LOG_RETENTION_DAYS=0` so the app keeps your events while you work. [Setup instructions](README.md)
 
-## 🧪 Basic Tests
+## 1. Check health and send an event
 
-### Health Check
-```bash
-# Unix/Linux/macOS
-curl https://YOUR-DEPLOYMENT-URL.up.railway.app/healthz
+Pick your shell below. If you're testing on Railway, replace `http://127.0.0.1:8000` with your HTTPS address and leave off the trailing slash. Keep the terminal open so you can reuse the URL later.
 
-# Windows CMD
-curl https://YOUR-DEPLOYMENT-URL.up.railway.app/healthz
+Each example sends the same event with a dummy API key. You'll check what happened to that key in the next step.
 
-# Windows PowerShell
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/healthz"
+### Windows Command Prompt
+
+```cmd
+set "BASE_URL=http://127.0.0.1:8000"
+curl.exe -i "%BASE_URL%/healthz"
+curl.exe -i "%BASE_URL%/webhook" -H "Content-Type: application/json" -H "X-API-Key: dummy-key" --data "{\"event\":\"catcher-smoke\",\"delivery\":{\"id\":42}}"
 ```
 
-### List Available Webhooks (for replay testing)
-```bash
-# Unix/Linux/macOS
-curl https://YOUR-DEPLOYMENT-URL.up.railway.app/webhooks
-
-# Windows CMD
-curl https://YOUR-DEPLOYMENT-URL.up.railway.app/webhooks
-
-# Windows PowerShell
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhooks"
-```
-
-### Simple Webhook Test
-```bash
-# Unix/Linux/macOS
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" \
-  -H "Content-Type: application/json" \
-  -d '{"event": "test", "message": "Hello World!"}'
-
-# Windows CMD
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" ^
-  -H "Content-Type: application/json" ^
-  -d "{\"event\": \"test\", \"message\": \"Hello World!\"}"
-```
+### PowerShell
 
 ```powershell
-# Windows PowerShell
-$body = @{
-    event = "test"
-    message = "Hello World!"
-    timestamp = (Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ")
-} | ConvertTo-Json
-
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" `
-  -Method POST -Body $body -ContentType "application/json"
+$baseUrl = 'http://127.0.0.1:8000'
+Invoke-RestMethod -Uri "$baseUrl/healthz"
+$payload = @{ event = 'catcher-smoke'; delivery = @{ id = 42 } } | ConvertTo-Json -Depth 3
+Invoke-RestMethod -Uri "$baseUrl/webhook" -Method Post -ContentType 'application/json' -Headers @{ 'X-API-Key' = 'dummy-key' } -Body $payload
 ```
 
-### Complex JSON Test
-```bash
-# Unix/Linux/macOS
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" \
-  -H "Content-Type: application/json" \
-  -d '{"user": {"id": 123, "name": "Hello"}, "event": "signup"}'
+### Bash or Zsh
 
-# Windows CMD
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" ^
-  -H "Content-Type: application/json" ^
-  -d "{\"user\": {\"id\": 123, \"name\": \"Hello\"}, \"event\": \"signup\"}"
+```sh
+BASE_URL=http://127.0.0.1:8000
+curl -i "$BASE_URL/healthz"
+curl -i "$BASE_URL/webhook" -H 'Content-Type: application/json' -H 'X-API-Key: dummy-key' --data '{"event":"catcher-smoke","delivery":{"id":42}}'
 ```
+
+Both requests should return HTTP 200. Look for `"status":"ok"` in the health response. If you set `ADMIN_TOKEN`, you'll also see `"admin_protected":true`.
+
+The second response should show `"status":"success"` and `"is_json":true`. With forwarding off, `"forwarding":null` is expected.
+
+## 2. Verify access and exports
+
+1. If you set `FRONTEND_PASSWORD`, open `/logs/view` in a private window. Sign in with any username and your dashboard password. Requests to `/export` and `/sse/webhooks` without credentials should return 401.
+2. Search for `catcher-smoke`. The payload should show `delivery.id` as `42`. Webhook Catcher assigns its own ID above the payload. Use that ID for exports and replay.
+3. Click **Export JSON** beside the event. If the event is #7, the file should be `webhook-7.json`. Check the ID, timestamp, headers, and body. The `x-api-key` value should read `***REDACTED***`.
+4. Leave the search in place and click **Export all JSON** and **Export CSV**. Both files should include the sample event from the dashboard as well as `catcher-smoke`. Look for the masked key in both files and an indented array in the JSON file.
+
+## 3. Check live updates and pagination
+
+Open **Overview** and **Event log** in separate tabs. Once both say **Live**, send another event from your terminal. It should appear in both tabs without a reload. If you've left a search active, you'll only see matching events.
+
+The first page holds 20 events. Send 22 so you have a reason to click **Load more**.
+
+**Command Prompt** (interactive)
+
+```cmd
+for /L %i in (1,1,22) do curl.exe -fsS -o NUL -H "Content-Type: text/plain" --data "page-check-%i" "%BASE_URL%/webhook"
+```
+
+**PowerShell**
 
 ```powershell
-# Windows PowerShell
-$body = @{
-    user = @{
-        id = 123
-        name = "testuser"
-        email = "test@example.com"
-    }
-    event = "signup"
-    timestamp = (Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ")
-} | ConvertTo-Json -Depth 3
-
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" `
-  -Method POST -Body $body -ContentType "application/json"
-```
-
-### GitHub-style Test
-```bash
-# Unix/Linux/macOS
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" \
-  -H "Content-Type: application/json" \
-  -H "X-GitHub-Event: push" \
-  -d '{"action": "opened", "repository": {"name": "test-repo"}}'
-
-# Windows CMD
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" ^
-  -H "Content-Type: application/json" ^
-  -H "X-GitHub-Event: push" ^
-  -d "{\"action\": \"opened\", \"repository\": {\"name\": \"test-repo\"}}"
-```
-
-```powershell
-# Windows PowerShell
-$body = @{
-    action = "opened"
-    repository = @{
-        name = "test-repo"
-        full_name = "user/test-repo"
-    }
-    pull_request = @{
-        title = "Test Pull Request"
-        user = @{ login = "testuser" }
-    }
-} | ConvertTo-Json -Depth 3
-
-$headers = @{
-    "Content-Type" = "application/json"
-    "X-GitHub-Event" = "push"
+1..22 | ForEach-Object {
+    Invoke-RestMethod -Uri "$baseUrl/webhook" -Method Post -ContentType 'text/plain' -Body "page-check-$_"
 }
-
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" `
-  -Method POST -Body $body -Headers $headers
 ```
 
-## 🔒 Admin Protection Tests
+**Bash or Zsh**
 
-### Check Admin Status
-```bash
-# Unix/Linux/macOS
-curl https://YOUR-DEPLOYMENT-URL.up.railway.app/healthz
-
-# Windows CMD
-curl https://YOUR-DEPLOYMENT-URL.up.railway.app/healthz
-
-# Windows PowerShell
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/healthz"
+```sh
+for i in {1..22}; do
+    curl -fsS -o /dev/null -H 'Content-Type: text/plain' --data "page-check-$i" "$BASE_URL/webhook"
+done
 ```
-**Look for**: `"admin_protected": true/false`
 
-### Test Clear Without Token (Should Fail if Protected)
-```bash
-# Unix/Linux/macOS
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/clear"
+Search for `page-check-`. On the first run, you'll see 20 of 22 matches. Click **Load more**. Each of the 22 IDs should appear once. Send another event and check that the expanded list stays put. Clear the search to resume updates, then try typing a few spaces. You should get the same results as an empty search.
 
-# Windows CMD
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/clear"
+For a reconnect check, take one tab offline in your browser's developer tools. Send a webhook from your terminal and bring the tab back online. The missed event should appear.
 
-# Windows PowerShell
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/clear" -Method POST
-```
-**Expected if protected**: `401 Unauthorized`
+To try the fallback, block only `/sse/webhooks` in developer tools and reload. After five failed connections, the status should say **Polling every 10s**. Remove the block and reload to get back to **Live**.
 
-### Test Clear With Admin Token (Should Work)
-```bash
-# Unix/Linux/macOS
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/clear" \
-  -H "X-Admin-Token: your-secret-admin-token-123"
+## 4. Check payload handling
 
-# Windows CMD
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/clear" ^
-  -H "X-Admin-Token: your-secret-admin-token-123"
-```
+These PowerShell examples reuse `$baseUrl` from step 1. You can also send the same bytes with another HTTP client.
 
 ```powershell
-# Windows PowerShell
-$headers = @{"X-Admin-Token" = "your-secret-admin-token-123"}
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/clear" `
-  -Method POST -Headers $headers
-```
-**Expected**: `{"status": "cleared"}`
-
-### Test Replay With Admin Token
-
-**Step 1: Send a webhook to replay**
-```powershell
-# Windows PowerShell
-$testBody = @{
-    test = "replay"
-    timestamp = (Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ")
-    message = "This will be replayed"
-} | ConvertTo-Json
-
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhook" `
-  -Method POST -Body $testBody -ContentType "application/json"
+Invoke-RestMethod -Uri "$baseUrl/webhook" -Method Post
+Invoke-RestMethod -Uri "$baseUrl/webhook" -Method Post -ContentType 'application/json' -Body 'null'
+Invoke-RestMethod -Uri "$baseUrl/webhook" -Method Post -ContentType 'text/plain' -Body ([Text.Encoding]::UTF8.GetBytes('café'))
+Invoke-RestMethod -Uri "$baseUrl/webhook" -Method Post -ContentType 'application/octet-stream' -Body ([byte[]](255,0,254,128))
 ```
 
-**Step 2: List webhooks to get the ID**
-```powershell
-# Windows PowerShell
-$webhooks = Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/webhooks"
-Write-Host "Available webhooks:"
-$webhooks.webhooks | Format-Table id, timestamp, body_preview
-```
+| Input | Expected result |
+| --- | --- |
+| Empty body | `received_body` is an empty string |
+| JSON `null` | `is_json` is true |
+| UTF-8 `café` | `GET /webhooks` reports `size_bytes` of 5 |
+| Four binary bytes | `size_bytes` is 4 and the export body is `base64:/wD+gA==` |
 
-**Step 3: Replay the webhook (use the correct ID from step 2)**
-```bash
-# Unix/Linux/macOS - Replace {ID} with actual webhook ID
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/replay/{ID}?target_url=https://httpbin.org/post" \
-  -H "X-Admin-Token: your-secret-admin-token-123"
+## 5. Verify replay and forwarding
 
-# Windows CMD - Replace {ID} with actual webhook ID
-curl -X POST "https://YOUR-DEPLOYMENT-URL.up.railway.app/replay/{ID}?target_url=https://httpbin.org/post" ^
-  -H "X-Admin-Token: your-secret-admin-token-123"
-```
+Use a receiver you control. Pick the test events from steps 1 and 4 so you know exactly what you're sending.
 
-```powershell
-# Windows PowerShell - Replace {ID} with actual webhook ID from step 2
-$webhookId = 1  # Use the actual ID from the list above
-$headers = @{"X-Admin-Token" = "your-secret-admin-token-123"}
-Invoke-RestMethod -Uri "https://YOUR-DEPLOYMENT-URL.up.railway.app/replay/$webhookId?target_url=https://httpbin.org/post" `
-  -Method POST -Headers $headers
-```
+1. Set `ADMIN_TOKEN`, add the receiver's exact HTTPS URL to `REPLAY_URLS`, and restart the app. Leave forwarding off for now.
+2. Paste that URL beside the binary event and click **Replay**. Try a wrong token first. Once the app rejects it, enter the correct one. The receiver should get the same four bytes with `Content-Type: application/octet-stream`.
+3. Replay `catcher-smoke`. The receiver should get the JSON body without the original API key header. If you try a URL outside the list, the app should return 403.
 
-## 🧪 Complete Test Workflow Scripts
+For automatic forwarding, set `FORWARD_WEBHOOK_URL` to a separate test service you control and restart the app. Send a plain-text event. Check that the receiver got `text/plain` and that its HTTP status matches `forwarding.response_status`. If the receiver returns 400 or 500, look for `"status":"error"` inside `forwarding`.
 
-### PowerShell Complete Test
-Save as `complete-test.ps1`:
-```powershell
-param(
-    [string]$BaseUrl = "https://YOUR-DEPLOYMENT-URL.up.railway.app",
-    [string]$AdminToken = "your-secret-admin-token-123"
-)
+## 6. Check persistence and cleanup
 
-Write-Host "🚀 Testing Webhook Catcher: $BaseUrl" -ForegroundColor Green
+On staging, note an event's ID and body. Redeploy with the same volume mounted at `/app/data`, then look up the event again. Both values should match.
 
-# 1. Health Check
-Write-Host "`n1. Health Check" -ForegroundColor Yellow
-try {
-    $health = Invoke-RestMethod -Uri "$BaseUrl/healthz"
-    Write-Host "✅ Status: $($health.status)" -ForegroundColor Green
-    Write-Host "✅ Admin Protected: $($health.admin_protected)" -ForegroundColor Green
-} catch {
-    Write-Host "❌ Health check failed: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
-}
+Try sending an event while a bulk export is downloading. The first file should open normally. If the event arrived after the export started, you'll see it in the next download.
 
-# 2. Send Test Webhook
-Write-Host "`n2. Sending Test Webhook" -ForegroundColor Yellow
-$testBody = @{
-    event = "complete-test"
-    message = "PowerShell test webhook"
-    timestamp = (Get-Date -Format "yyyy-MM-ddTHH:mm:ssZ")
-    source = "PowerShell Script"
-} | ConvertTo-Json
+Only test deletion on a database you can throw away. Set `LOG_RETENTION_DAYS=1` and `LOG_CLEANUP_INTERVAL_SECONDS=60`. The app deletes events older than a day at startup, then checks every minute. A fresh event still needs to age a full day before cleanup can remove it.
 
-try {
-    $webhookResult = Invoke-RestMethod -Uri "$BaseUrl/webhook" `
-        -Method POST -Body $testBody -ContentType "application/json"
-    Write-Host "✅ Webhook sent: $($webhookResult.status)" -ForegroundColor Green
-} catch {
-    Write-Host "❌ Webhook send failed: $($_.Exception.Message)" -ForegroundColor Red
-}
+Save **Clear logs** for last. **It deletes every event, even those hidden by a search.** Clear your filters and return both tabs to the first page. After you confirm with the admin token, both lists should be empty.
 
-# 3. List Available Webhooks
-Write-Host "`n3. Listing Available Webhooks" -ForegroundColor Yellow
-try {
-    $webhooks = Invoke-RestMethod -Uri "$BaseUrl/webhooks"
-    Write-Host "✅ Found $($webhooks.count) webhooks" -ForegroundColor Green
-    
-    if ($webhooks.count -gt 0) {
-        $latestId = $webhooks.webhooks[0].id
-        Write-Host "📋 Latest webhook ID: $latestId" -ForegroundColor Cyan
-        
-        # 4. Test Replay
-        Write-Host "`n4. Testing Webhook Replay" -ForegroundColor Yellow
-        $headers = @{"X-Admin-Token" = $AdminToken}
-        try {
-            $replayResult = Invoke-RestMethod -Uri "$BaseUrl/replay/$latestId?target_url=https://httpbin.org/post" `
-                -Method POST -Headers $headers
-            Write-Host "✅ Replay successful: $($replayResult.status)" -ForegroundColor Green
-            Write-Host "📊 Response status: $($replayResult.response_status)" -ForegroundColor Cyan
-        } catch {
-            Write-Host "❌ Replay failed: $($_.Exception.Message)" -ForegroundColor Red
-        }
-    }
-} catch {
-    Write-Host "❌ Webhook listing failed: $($_.Exception.Message)" -ForegroundColor Red
-}
+## Troubleshooting
 
-Write-Host "`n🎉 Test complete! Check your webhook UI at: $BaseUrl" -ForegroundColor Magenta
-Write-Host "📋 View logs at: $BaseUrl/logs/view" -ForegroundColor Magenta
-```
-
-### Unix/Linux/macOS Test Script
-Save as `complete-test.sh`:
-```bash
-#!/bin/bash
-BASE_URL="${1:-https://YOUR-DEPLOYMENT-URL.up.railway.app}"
-ADMIN_TOKEN="${2:-your-secret-admin-token-123}"
-
-echo "🚀 Testing Webhook Catcher: $BASE_URL"
-
-# 1. Health Check
-echo "1. Health Check"
-HEALTH=$(curl -s "$BASE_URL/healthz")
-echo "✅ Health: $HEALTH"
-
-# 2. Send Test Webhook
-echo "2. Sending Test Webhook"
-WEBHOOK_RESULT=$(curl -s -X POST "$BASE_URL/webhook" \
-  -H "Content-Type: application/json" \
-  -d "{\"event\": \"bash-test\", \"message\": \"Hello from bash!\", \"timestamp\": \"$(date -Iseconds)\"}")
-echo "✅ Webhook: $WEBHOOK_RESULT"
-
-# 3. List Webhooks
-echo "3. Listing Webhooks"
-WEBHOOKS=$(curl -s "$BASE_URL/webhooks")
-echo "✅ Webhooks: $WEBHOOKS"
-
-# 4. Get latest webhook ID and replay
-LATEST_ID=$(echo "$WEBHOOKS" | jq -r '.webhooks[0].id // empty')
-if [ ! -z "$LATEST_ID" ]; then
-    echo "4. Replaying webhook ID: $LATEST_ID"
-    REPLAY_RESULT=$(curl -s -X POST "$BASE_URL/replay/$LATEST_ID?target_url=https://httpbin.org/post" \
-      -H "X-Admin-Token: $ADMIN_TOKEN")
-    echo "✅ Replay: $REPLAY_RESULT"
-fi
-
-echo "🎉 Test complete! Check your webhook UI at: $BASE_URL"
-```
-
-## 🌐 Web Interface Testing
-
-1. Visit: `https://YOUR-DEPLOYMENT-URL.up.railway.app/`
-2. Check logs: `https://YOUR-DEPLOYMENT-URL.up.railway.app/logs/view`
-3. Send test webhook using the built-in form
-4. Try search, export, and replay features
-5. Test admin operations (clear, replay) with/without protection
-
-## ✅ Expected Results
-
-- All webhook tests return `{"status": "success", ...}`
-- Webhooks appear in real-time on the web interface
-- `/webhooks` endpoint lists available webhook IDs
-- Search and export functions work
-- Health check returns `{"status": "ok", "admin_protected": true/false}`
-- Admin operations respect token protection if enabled
-- Replay works with correct webhook IDs from `/webhooks` endpoint
-
-## 🚨 Common Issues & Solutions
-
-### Issue: "Webhook not found" during replay
-**Solution**: Use `GET /webhooks` to see available webhook IDs first
-
-### Issue: "Internal Server Error" during replay
-**Solution**: Check that the target URL is valid (starts with http:// or https://)
-
-### Issue: Admin token not working
-**Solution**: Ensure ADMIN_TOKEN environment variable is set correctly
-
-### Issue: No webhooks showing up
-**Solution**: Send a test webhook first using the `/webhook` endpoint
-
-## 🏆 Key Features to Evaluate
-
-- **Multi-service architecture** (if FORWARD_WEBHOOK_URL is configured)
-- **Real-time web interface** with live updates
-- **Multiple webhook formats** (JSON, plain text, form data)
-- **Production features** (search, export, replay, admin protection)
-- **Security features** (admin token protection for sensitive operations)
-- **Cross-platform compatibility** (Unix, Windows CMD, PowerShell)
-- **Error handling** (proper HTTP status codes and error messages)
-
-Total testing time: ~5 minutes
-
----
-
-## 📝 Quick Setup 
-
-⚡ This project is optimized for Railway, but you can deploy it anywhere you like.
-
-1. Deploy using your preferred platform (Railway recommended for easiest setup)
-2. Copy your deployment URL from your hosting dashboard
-3. Replace `YOUR-DEPLOYMENT-URL` in commands above
-4. Run tests to evaluate the webhook catcher
-5. Test on your preferred platform (Unix/Windows/PowerShell)
-6. Use `/webhooks` endpoint to get valid IDs before replay testing
+| HTTP status | Check |
+| --- | --- |
+| 401 | Use the dashboard password for reads and the `X-Admin-Token` header for replay or clear. |
+| 403 | Check that `ADMIN_TOKEN` is set. For replay, check the exact allowlisted URL, including the path and trailing slash. |
+| 404 on replay or export | Confirm the event ID still exists in `/webhooks`. |
+| 413 or 429 | Check the body size or wait for the next one-minute request window. |
+| 503 on health check | Verify that the database and its volume are accessible. |

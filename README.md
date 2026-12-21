@@ -1,253 +1,139 @@
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
-![Python](https://img.shields.io/badge/python-3.13-blue?style=flat)
+![Python](https://img.shields.io/badge/python-3.14-blue?style=flat)
 ![Framework](https://img.shields.io/badge/FastAPI-async-green)
-![Database](https://img.shields.io/badge/SQLite-persistent-lightgrey)
+![Database](https://img.shields.io/badge/SQLite-aiosqlite-lightgrey)
 ![UI](https://img.shields.io/badge/HTMX-realtime-orange)
 ![Deploy](https://img.shields.io/badge/deploy-Railway-purple)
 
 # Webhook Catcher
 
-> The easiest way to capture and debug webhooks in production and development.
+Working on a webhook handler and wondering what the sender actually sent? Point it at `/webhook` and open the dashboard. You'll see the request body as soon as it arrives. Once you've fixed your handler, you can replay the same request body without triggering another event at the source.
 
-A developer-friendly webhook debugging tool — ideal for testing GitHub/Stripe events, bot integrations, or any webhook-based workflow.  
-Replay, filter, and forward webhooks in real time with zero config.
+**Before you put it online**, set `FRONTEND_PASSWORD`. Otherwise anyone with the URL can read and download your webhook history. Use sample data while you're trying it out. [Security policy](SECURITY.md)
 
----
+## Try it locally
 
-## Features
+The Docker image uses Python 3.14. To run it locally, activate a virtual environment and run these commands from the project folder.
 
-- Capture and view incoming webhooks in real time
-- Search, filter, and export webhook logs
-- Replay webhooks to any target URL
-- Multi-service ready: forward webhooks to your own bot/service
-- **Production-ready admin protection** for sensitive operations
-- Deploy instantly on Railway or any platform
-
----
-
-## 🚀 Deploy on Railway (Recommended)
-
-⚡ **Why Railway?**
-
-Webhook Catcher is optimized for Railway:
-
-- 🧠 Zero config — deploy in seconds
-- 🪄 Auto-generated domain (instantly test your webhook)
-- 💾 Automatic persistent storage (no data loss on redeploy)
-- 🔐 Built-in secret management & protection
-
----
-
-## 💾 Persistent Storage (Railway)
-
-Webhook Catcher uses SQLite for storage.
-
-When deploying via the **Railway template**, a persistent volume is
-**automatically created and mounted** — no manual setup required.
-
-✔ Data persists across redeploys  
-✔ No configuration needed  
-✔ Works out of the box
-
----
-
-## ✨ Sophisticated Architecture Overview
-
-```mermaid
-graph TB
-    A[External Webhooks<br/>GitHub, Stripe, IoT] --> B[Load Balancer]
-    B --> C[Webhook Catcher Service<br/>FastAPI + HTMX]
-    C --> D[SQLite Database<br/>Persistent Volume]
-    C --> E[Your Bot Service<br/>Python/Node/etc]
-    E --> F[Discord/Slack/etc<br/>Notifications]
-    C --> G[Real-time Web UI<br/>Live Updates]
-    
-    style C fill:#0ea5e9
-    style E fill:#10b981
-    style D fill:#f59e0b
+```sh
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
----
+Open the [dashboard](http://127.0.0.1:8000/) and click **Send test webhook**. Leave the payload blank and the app will send a sample for you. Look for it under **Activity**.
 
-## 🧩 Use Cases
+Prefer curl? Open another terminal and try this. In Windows PowerShell, use `curl.exe`.
 
-- Debug Stripe or GitHub webhooks in production
-- Build and test bots for Discord, Telegram, or Slack
-- Capture IoT webhook payloads for later processing
-- Replay webhooks to local dev or staging environments
+```sh
+curl -i -H "Content-Type: text/plain" --data "hello-webhook" http://127.0.0.1:8000/webhook
+```
 
----
+## Deploy on Railway
 
-## Quick Start
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/webhook-catcher?referralCode=nIQTyp&utm_medium=integration&utm_source=template&utm_campaign=generic)
 
-1. **Deploy on Railway:**  
-   [![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/webhook-catcher?referralCode=nIQTyp&utm_medium=integration&utm_source=template&utm_campaign=generic)
+1. In **Variables**, set `FRONTEND_PASSWORD`. If you want to replay events or clear the log, set a separate `ADMIN_TOKEN` too.
+2. Check that your service has a volume mounted at `/app/data`. Add one if it's missing. That's where SQLite keeps `webhooks.db`, so you can lose your history on redeploy without it.
+3. Set the health check path to `/healthz`. Uvicorn listens on Railway's `PORT` and defaults to `8080` locally in Docker.
+4. Open your HTTPS domain and sign in. Copy the **Webhook endpoint** URL into your sender's settings. On staging, send a test event and check that you can still find it by ID after a redeploy.
 
-2. **Send a webhook:**  
-   Use your deployed `/webhook` endpoint with any service or tool (e.g., GitHub, Stripe, curl).
+See the [testing guide](SIMPLE_TESTING.md) for Windows, macOS, and Linux checks.
 
-   ```bash
-   curl -X POST https://your-app.railway.app/webhook \
-     -H "Content-Type: application/json" \
-     -d '{"event": "test", "message": "Hello"}'
-   ```
+## ✨ Architecture overview
 
-3. **View and replay webhooks:**  
-   Open the web UI to see logs, search, export, or replay to another URL.
+Webhook Catcher saves each request before forwarding it. If your receiver is down, you can still inspect the payload and replay it once the receiver is back online.
 
----
+```mermaid
+flowchart TB
+    sender["GitHub, Stripe, or your app"] -->|POST /webhook| capture
+    subgraph service["Webhook Catcher · FastAPI"]
+        capture["Capture request<br/>Mask sensitive headers"] -->|Save| db[("SQLite · WAL mode<br/>webhooks.db")]
+        db -->|Read events| logs["Search and export"]
+        db -->|Read one event| replay["Replay<br/>Admin token required"]
+    end
+
+    capture -.->|SSE change notification| ui["HTMX dashboard"]
+    logs -->|Filtered results and downloads| ui
+    ui -->|Replay by ID| replay
+    replay -->|Manual delivery| target["Allowlisted HTTPS receiver"]
+    capture -.->|Optional automatic forwarding| forward["Your bot or service"]
+
+    classDef primary fill:#2950BD,stroke:#224299,color:#FFFFFF
+    classDef storage fill:#202D50,stroke:#8598C9,color:#FFFFFF
+    classDef receiver fill:#E2F4EC,stroke:#166247,color:#124C38
+    class capture,ui primary
+    class db storage
+    class target,forward receiver
+```
+
+## Finding a request
+
+Use **Overview** to copy your endpoint, check forwarding, or send a test. For more room to read a large payload, open **Event log** at `/logs/view`.
+
+Search looks through bodies, redacted headers, and timestamps. For example, `signup invoice` finds events containing either word. **Load more** keeps your search in place.
+
+If you're sharing one event, click **Export JSON** beside it. You'll get a file like `webhook-27.json`. **Export all JSON** and **Export CSV** include your entire history, even when the search box has a filter.
+
+### How live updates work
+
+Both pages listen for changes at `/sse/webhooks` using Server-Sent Events (SSE). When a notification arrives, HTMX fetches the latest results from `/logs` with your search filter applied.
+
+The list stays put while you edit a replay URL or look through extra pages. If the connection drops, the dashboard fetches the latest events when it reconnects. After five failed attempts, it checks every 10 seconds.
 
 ## Screenshots
 
-![Main UI](assets/main.png)
-![Webhook Logs](assets/logs.png)
+![Webhook Catcher overview](assets/main.png)
+![Recent webhook activity](assets/logs.png)
+![Event log page](assets/event-logs.png)
 
----
+## Configuration
 
-## 🔧 Configuration
+Use [env.example](env.example) as a reference. Set the values in your shell or hosting dashboard, then restart the app to pick them up.
 
-### Environment Variables
+| Variable | Default | Behavior |
+| --- | --- | --- |
+| `FRONTEND_PASSWORD` | Unset | Enables HTTP Basic authentication on the dashboard, logs, live updates, previews, and exports. Any username works. |
+| `ADMIN_TOKEN` | Unset | Enables replay and clearing logs. Both operations require the `X-Admin-Token` header. |
+| `REPLAY_URLS` | Empty | Comma-separated list of exact HTTPS destinations, including paths and any query strings. |
+| `FORWARD_WEBHOOK_URL` | Unset | Automatically sends each captured event, including test events, to this receiver. |
+| `FORWARD_WEBHOOK_TOKEN` | Unset | Sends a bearer token to the configured forwarding receiver. |
+| `MAX_BODY_BYTES` | `1048576` | Maximum request body size in bytes. |
+| `REQUESTS_PER_MINUTE` | `120` | Each worker counts capture, test, and authenticated replay requests together per client IP in fixed one-minute windows. |
+| `LOG_RETENTION_DAYS` | `0` | Set to `0` to keep everything. Set to `30` to delete events older than 30 days at startup and during scheduled cleanup. |
+| `LOG_CLEANUP_INTERVAL_SECONDS` | `3600` | Seconds between cleanup runs when retention is enabled. |
 
-| Variable | Description | Required | Default |
-|----------|-------------|----------|---------|
-| `FORWARD_WEBHOOK_URL` | Forward incoming webhooks to another service | No | - |
-| `FORWARD_WEBHOOK_TOKEN` | Authentication token for secure forwarding | No | - |
-| `ADMIN_TOKEN` | **Admin protection token for sensitive operations** | No | - |
-| `FRONTEND_PASSWORD` | **Password to protect the web UI from public access** | No | - |
+Use positive integers for the request limits and cleanup interval. Retention takes a nonnegative integer. Configure trusted proxies so the application sees the intended client IP.
 
-### 🔒 Admin Protection (Production Feature)
+### Replay and forwarding
 
-The `ADMIN_TOKEN` environment variable provides **production-grade security** for sensitive operations:
+To replay one event, add your receiver's HTTPS URL to `REPLAY_URLS`, set `ADMIN_TOKEN`, and restart the app. Paste the same URL beside the event, click **Replay**, and enter the token. Even a trailing slash matters.
 
-#### Protected Operations:
-- **Clear all logs** (`POST /clear`)
-- **Replay webhooks** (`POST /replay/{id}`)
+Replay sends the original body and copies only `Content-Type` and `Content-Language` from the saved headers. It won't follow redirects. Check the receiver or the API's `response_status` to see how delivery went.
 
-#### Security Modes:
+Want every event sent on automatically? Set `FORWARD_WEBHOOK_URL` to a receiver you trust. Pointing it back at this same catcher can create a loop. Webhook Catcher saves the event first, so you'll still have a copy if the receiver returns an error. Look in the `forwarding` field for the result.
 
-**1. No Protection (Development)**
-```bash
-# Leave ADMIN_TOKEN empty or unset
-ADMIN_TOKEN=""
-```
-- All operations are publicly accessible
-- Perfect for development and testing
+### Storage
 
-**2. Token Protection (Production)**
-```bash
-# Set a strong admin token
-ADMIN_TOKEN="your-secret-admin-token-123"
-```
-- Admin operations require authentication
-- Token can be provided via:
-  - Header: `X-Admin-Token: your-secret-admin-token-123`
-  - Query parameter: `?admin_token=your-secret-admin-token-123`
+FastAPI serves the HTMX dashboard. SQLite stores your events in `app/data/webhooks.db` locally, and `aiosqlite` handles writes and bulk exports. The app enables WAL mode and creates a timestamp index on startup. Keep the database and its sidecar files on the same writable volume.
 
-#### Usage Examples:
+If you see `base64:` in a payload, the body contained a zero byte or couldn't be decoded as UTF-8. The dashboard and exports show the encoded version. Replay sends the original bytes.
 
-**Clear logs with admin token:**
-```bash
-# Via header (recommended)
-curl -X POST "https://your-app.railway.app/clear" \
-  -H "X-Admin-Token: your-secret-admin-token-123"
+Back up anything you need before turning on retention or clearing the log.
 
-# Via query parameter
-curl -X POST "https://your-app.railway.app/clear?admin_token=your-secret-admin-token-123"
-```
+## HTTP endpoints
 
-**Replay webhook with admin token:**
-```bash
-curl -X POST "https://your-app.railway.app/replay/1?target_url=https://httpbin.org/post" \
-  -H "X-Admin-Token: your-secret-admin-token-123"
-```
-
-**Health check shows protection status:**
-```bash
-curl https://your-app.railway.app/healthz
-# Returns: {"status": "ok", "admin_protected": true}
-```
-
-#### Security Best Practices:
-- Use a strong, random token (minimum 20 characters)
-- Keep the token secret and rotate it regularly
-- Use headers instead of query parameters when possible
-- Enable admin protection for production deployments
-
-### 🔐 Frontend Password Protection
-
-The `FRONTEND_PASSWORD` environment variable protects the **web UI** from public access using HTTP Basic Authentication.
-
-#### Protected Routes:
-- **Home page** (`GET /`)
-- **Logs view** (`GET /logs`, `GET /logs/view`)
-- **Export logs** (`GET /export`)
-- **List webhooks** (`GET /webhooks`)
-
-#### Unprotected Routes (remain open):
-- **Webhook receiver** (`POST /webhook`) - external services must be able to send webhooks
-- **Health check** (`GET /healthz`)
-- **Config status** (`GET /config`)
-
-#### Usage:
-
-**1. No Protection (Development)**
-```bash
-# Leave FRONTEND_PASSWORD empty or unset
-FRONTEND_PASSWORD=""
-```
-- Web UI is publicly accessible
-- Perfect for development and testing
-
-**2. Password Protection (Production)**
-```bash
-# Set a password to protect the web UI
-FRONTEND_PASSWORD="your-secret-password"
-```
-- Accessing the web UI prompts for HTTP Basic Auth
-- Username can be anything (only password is checked)
-- Browser remembers credentials for the session
-
-#### How it works:
-When `FRONTEND_PASSWORD` is set, accessing protected routes will prompt your browser's built-in HTTP Basic Auth dialog. Enter any username and the configured password to access the UI.
-
----
-
-## Advanced Features
-
-### Multi-Service Architecture
-- **Internal networking**: Link your own service using `FORWARD_WEBHOOK_URL`
-- **Secure forwarding**: Use `FORWARD_WEBHOOK_TOKEN` for authenticated service-to-service communication
-- **Real-time processing**: Forward webhooks immediately while storing for replay
-
-### Data Persistence
-- **SQLite database** with volume mounting
-- **Export capabilities**: JSON and CSV formats
-- **Search functionality**: Full-text search across webhook payloads
-- **Replay system**: Resend any webhook to any URL
-
-### Modern UI/UX
-- **Real-time updates** with HTMX and Server-Sent Events
-- **Dark/light mode** with system preference detection
-- **Responsive design** optimized for mobile and desktop
-- **Syntax highlighting** for JSON payloads with Prism.js
-
----
-
-## Platform Features
-
-This template is optimized for modern cloud platforms:
-
-- ✅ **One-click deployment** with railway.json template
-- ✅ **Environment variable management** for configuration
-- ✅ **Automatic persistent storage** via Railway volumes
-- ✅ **Health checks** for service monitoring
-- ✅ **Internal networking** for multi-service communication
-- ✅ **Production security** with admin token protection
-- ✅ **Modern web stack** (FastAPI + HTMX + TailwindCSS)
-- ✅ **Cross-platform compatibility** (Unix/Windows/PowerShell)
-
----
+| Access | Method and path | Purpose |
+| --- | --- | --- |
+| Public | `POST /webhook` | Capture a request body and headers |
+| Public | `POST /test` | Capture JSON or send a sample event |
+| Public | `GET /healthz`, `GET /config` | Check database availability, configuration flags, and counts |
+| Dashboard | `GET /`, `GET /logs/view` | Open the overview or event log |
+| Dashboard | `GET /logs` | Search and paginate with `search`, `offset`, and `limit`. Request `Accept: application/json` for JSON. |
+| Dashboard | `GET /webhooks`, `GET /sse/webhooks` | List previews and IDs, or subscribe to change notifications |
+| Dashboard | `GET /export`, `GET /export?format=csv`, `GET /export/{id}` | Download all events or one JSON record |
+| Admin | `POST /replay/{id}` | Replay an event with a JSON body such as `{"target_url":"https://receiver.example/events"}` |
+| Admin | `POST /clear` | Delete every stored event |
 
 ## License
 
-MIT License - Use freely for personal and commercial projects.
+[MIT License](MIT%20License.md)

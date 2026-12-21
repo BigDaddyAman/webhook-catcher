@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}Webhook Catcher{% endblock %}</title>
+    <link rel="icon" href="{{ asset('/static/favicon/favicon.ico') }}" sizes="16x16 32x32 48x48">
+    <link rel="icon" type="image/png" sizes="16x16" href="{{ asset('/static/favicon/icon-16.png') }}">
+    <link rel="icon" type="image/png" sizes="32x32" href="{{ asset('/static/favicon/icon-32.png') }}">
+    <link rel="icon" type="image/png" sizes="48x48" href="{{ asset('/static/favicon/icon-48.png') }}">
+    <link rel="apple-touch-icon" sizes="180x180" href="{{ asset('/static/favicon/icon-180.png') }}">
+    <link rel="manifest" href="{{ asset('/static/favicon/site.webmanifest') }}">
+    <link rel="stylesheet" href="{{ asset('/static/css/ui.css') }}">
+    <script defer src="https://unpkg.com/htmx.org@1.9.3"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10/dayjs.min.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/dayjs@1.11.10/plugin/relativeTime.js"></script>
+    <script defer src="https://cdn.jsdelivr.net/npm/prismjs@1.29.0/prism.min.js"></script>
+    {% block scripts %}{% endblock %}
+    <script defer src="{{ asset('/static/js/live.js') }}"></script>
+</head>
+<body>
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a class="brand" href="/">Webhook Catcher</a>
+            <nav aria-label="Workspace">
+                <a href="/"{% if request.url.path == '/' %} aria-current="page"{% endif %}>Overview</a>
+                <a href="/logs/view"{% if request.url.path == '/logs/view' %} aria-current="page"{% endif %}>Event log</a>
+            </nav>
+            <div class="topbar-actions">
+                <span id="admin-status" class="admin-status hidden">Admin token required</span>
+                <button type="button" class="button theme-toggle" onclick="toggleDarkMode()">
+                    <span class="theme-light">Dark mode</span>
+                    <span class="theme-dark">Light mode</span>
+                </button>
+            </div>
+        </div>
+    </header>
+    <main class="workspace">
+        {% block content %}{% endblock %}
+    </main>
+    <dialog id="admin-modal" class="admin-dialog" aria-labelledby="admin-title" aria-describedby="admin-description">
+        <form onsubmit="event.preventDefault(); submitAdminToken()">
+            <h2 id="admin-title">Admin token required</h2>
+            <p id="admin-description">Enter your admin token to confirm this action.</p>
+            <label for="admin-token-input">Admin token</label>
+            <input type="password" id="admin-token-input" required autofocus>
+            <div class="actions dialog-actions">
+                <button type="button" class="button" onclick="cancelAdminModal()">Cancel</button>
+                <button type="submit" class="button primary">Confirm</button>
+            </div>
+        </form>
+    </dialog>
+</body>
+</html>
