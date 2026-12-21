@@ -116,6 +116,8 @@ graph TB
 | `REPLAY_URLS` | Comma-separated list of exact HTTPS destinations | No | Disabled |
 | `MAX_BODY_BYTES` | Maximum request body in bytes | No | 1048576 |
 | `REQUESTS_PER_MINUTE` | Requests per client IP per worker | No | 120 |
+| `LOG_RETENTION_DAYS` | Delete events older than this many days at startup and periodically. Set to 0 to keep all events. | No | 0 |
+| `LOG_CLEANUP_INTERVAL_SECONDS` | Seconds between cleanup runs when retention is enabled | No | 3600 |
 | `FRONTEND_PASSWORD` | **Password to protect the web UI from public access** | No | - |
 
 ### 🔒 Admin Protection (Production Feature)

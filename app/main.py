@@ -1,9 +1,11 @@
 from fastapi import FastAPI, Request, HTTPException, Query, Depends
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from datetime import datetime
+import asyncio
+import aiosqlite
 import sqlite3
 import json
 import httpx
@@ -12,10 +14,16 @@ import csv
 import base64
 from io import StringIO
 import time
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager
+from http.cookiejar import DefaultCookiePolicy
 from typing import Literal
 import logging
 import secrets
+
+if __package__:
+    from . import database
+else:
+    import database
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -23,12 +31,24 @@ logger = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+class RejectCookies(DefaultCookiePolicy):
+    def set_ok(self, cookie, request):
+        return False
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_db()
     app.state.window = None
     app.state.counts = {}
-    yield
+    app.state.export_slots = asyncio.Semaphore(4)
+    limits = httpx.Limits(max_connections=32, max_keepalive_connections=8)
+    async with database.writer(DB_PATH) as writer, httpx.AsyncClient(
+        timeout=httpx.Timeout(10, connect=5, pool=5), limits=limits, follow_redirects=False
+    ) as client:
+        client.cookies.jar.set_policy(RejectCookies())
+        app.state.writer = writer
+        app.state.forward_client = client
+        yield
 
 
 app = FastAPI(title="Webhook Catcher", lifespan=lifespan)
@@ -155,29 +175,21 @@ def format_timestamp(timestamp):
             "display": timestamp
         }
 
-def init_db():
-    os.makedirs(DATA_DIR, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute('''
-        CREATE TABLE IF NOT EXISTS webhooks
-        (id INTEGER PRIMARY KEY AUTOINCREMENT,
-         timestamp TEXT,
-         headers TEXT,
-         body TEXT)
-    ''')
-    conn.commit()
-    conn.close()
+@app.exception_handler(sqlite3.OperationalError)
+async def database_error(request: Request, error: sqlite3.OperationalError):
+    logger.error("SQLite operation failed (%s)", getattr(error, "sqlite_errorname", "unknown"))
+    return Response("Database unavailable", status_code=503, headers={"Retry-After": "5"})
+
 
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request, _: bool = Depends(verify_frontend_password)):
     return templates.TemplateResponse(request, "index.html", {"request": request})
 
 @app.get("/healthz")
-async def health_check():
+def health_check():
     """Simple health check endpoint"""
     try:
-        with closing(sqlite3.connect(DB_PATH)) as conn:
+        with database.read_snapshot(DB_PATH) as conn:
             conn.execute("SELECT 1 FROM webhooks LIMIT 1")
         return {"status": "ok", "admin_protected": bool(ADMIN_TOKEN)}
     except sqlite3.Error:
@@ -204,13 +216,10 @@ async def forward_webhook(headers: dict, body: bytes, original_url: str) -> dict
                        if k.lower() not in SENSITIVE_HEADERS}
         forward_headers.update({f"X-Original-{k}": v for k, v in safe_headers.items()})
         
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(
-                FORWARD_WEBHOOK_URL,
-                content=body,
-                headers=forward_headers
-            )
-            
+        response = await app.state.forward_client.post(
+            FORWARD_WEBHOOK_URL, content=body, headers=forward_headers
+        )
+
         return {
             "status": "success" if response.is_success else "error",
             "response_status": response.status_code,
@@ -265,11 +274,10 @@ async def capture_webhook(headers: dict, body: bytes, original_url: str):
         is_json = False
 
     timestamp = datetime.now().isoformat()
-    with closing(sqlite3.connect(DB_PATH)) as conn, conn:
-        conn.execute(
-            "INSERT INTO webhooks (timestamp, headers, body) VALUES (?, ?, ?)",
-            (timestamp, json.dumps(sanitize_headers(headers)), stored_body),
-        )
+    await app.state.writer.execute(
+        "INSERT INTO webhooks (timestamp, headers, body) VALUES (?, ?, ?)",
+        (timestamp, json.dumps(sanitize_headers(headers)), stored_body),
+    )
 
     forwarding_result = None
     if FORWARD_WEBHOOK_URL:
@@ -285,10 +293,8 @@ async def capture_webhook(headers: dict, body: bytes, original_url: str):
 
 def get_webhook_logs(offset: int = 0, limit: int = 20, search: str = None):
     """Helper function to fetch webhook logs"""
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    
-    try:
+    with database.read_snapshot(DB_PATH) as conn:
+        c = conn.cursor()
         search = (search or "").strip()
         if search:
             conn.create_function("display_body", 1, display_body)
@@ -326,12 +332,13 @@ def get_webhook_logs(offset: int = 0, limit: int = 20, search: str = None):
         
         logs = []
         for row in c.fetchall():
+            headers = json.loads(row[2])
             body = display_body(row[3])
             logs.append({
                 "id": row[0],
                 "timestamp": format_timestamp(row[1]),  
-                "headers": sanitize_headers(json.loads(row[2])),
-                "metadata": extract_metadata(json.loads(row[2])),
+                "headers": sanitize_headers(headers),
+                "metadata": extract_metadata(headers),
                 "body": body,
                 "parsed_body": try_json(body),
                 "matches": highlight_search_matches(body, search) if search else None
@@ -339,8 +346,6 @@ def get_webhook_logs(offset: int = 0, limit: int = 20, search: str = None):
         
         return logs, total_count, (offset + len(logs)) < total_count
         
-    finally:
-        conn.close()
 
 def highlight_search_matches(text: str, search: str) -> list:
     """Find and highlight search matches in text"""
@@ -376,7 +381,7 @@ def highlight_search_matches(text: str, search: str) -> list:
         return []
 
 @app.get("/logs/view", response_class=HTMLResponse)
-async def view_logs(request: Request, _: bool = Depends(verify_frontend_password)):
+def view_logs(request: Request, _: bool = Depends(verify_frontend_password)):
     """Full logs page view"""
     logs, total_count, has_more = get_webhook_logs(limit=10)  
     return templates.TemplateResponse(request, "logs.html", {
@@ -390,7 +395,7 @@ async def view_logs(request: Request, _: bool = Depends(verify_frontend_password
     })
 
 @app.get("/logs")
-async def get_logs(
+def get_logs(
     request: Request,
     search: str = Query(None, max_length=256),
     offset: int = Query(0, ge=0),
@@ -438,8 +443,8 @@ def export_record(row):
 
 
 @app.get("/export/{webhook_id}")
-async def export_webhook(webhook_id: int, _: bool = Depends(verify_frontend_password)):
-    with closing(sqlite3.connect(DB_PATH)) as conn:
+def export_webhook(webhook_id: int, _: bool = Depends(verify_frontend_password)):
+    with database.read_snapshot(DB_PATH) as conn:
         row = conn.execute(
             "SELECT id, timestamp, headers, body FROM webhooks WHERE id = ?",
             (webhook_id,),
@@ -453,31 +458,59 @@ async def export_webhook(webhook_id: int, _: bool = Depends(verify_frontend_pass
     )
 
 
-@app.get("/export")
-async def export_logs(request: Request, format: Literal["json", "csv"] = "json", _: bool = Depends(verify_frontend_password)):
-    with closing(sqlite3.connect(DB_PATH)) as conn:
-        rows = conn.execute("SELECT id, timestamp, headers, body FROM webhooks ORDER BY timestamp DESC")
-        logs = [export_record(row) for row in rows]
+async def export_snapshot(_: bool = Depends(verify_frontend_password)):
+    slots = app.state.export_slots
+    try:
+        await asyncio.wait_for(slots.acquire(), timeout=5)
+    except TimeoutError:
+        raise HTTPException(503, "Export capacity reached", headers={"Retry-After": "5"}) from None
+    try:
+        async with aiosqlite.connect(DB_PATH, timeout=5) as conn:
+            await conn.execute("BEGIN")
+            yield conn
+    finally:
+        slots.release()
 
-    if format == "csv":
-        output = StringIO()
-        writer = csv.DictWriter(output, fieldnames=["id", "timestamp", "headers", "body"])
-        writer.writeheader()
-        writer.writerows(logs)
-        return Response(
-            content=output.getvalue(),
-            media_type="text/csv",
-            headers={"Content-Disposition": "attachment; filename=webhooks.csv"}
-        )
-    
-    return Response(
-        content=json.dumps(logs, indent=2, ensure_ascii=False),
-        media_type="application/json",
-        headers={
-            "Content-Disposition": "attachment; filename=webhooks.json",
-            "X-Total-Count": str(len(logs))
-        }
+
+def encode_batch(rows, format):
+    if format == "json":
+        return ",\n".join(json.dumps(export_record(row), ensure_ascii=False) for row in rows)
+    output = StringIO()
+    writer = csv.DictWriter(output, fieldnames=["id", "timestamp", "headers", "body"])
+    writer.writerows(export_record(row) for row in rows)
+    return output.getvalue()
+
+
+async def stream_export(conn, format):
+    async with conn.execute(
+        "SELECT id, timestamp, headers, body FROM webhooks ORDER BY timestamp DESC, id DESC"
+    ) as cursor:
+        yield "[" if format == "json" else "id,timestamp,headers,body\r\n"
+        first = True
+        while rows := await cursor.fetchmany(8):
+            if format == "json" and not first:
+                yield ",\n"
+            yield await asyncio.to_thread(encode_batch, rows, format)
+            first = False
+        if format == "json":
+            yield "]"
+
+
+@app.get("/export")
+async def export_logs(
+    format: Literal["json", "csv"] = "json",
+    conn: aiosqlite.Connection = Depends(export_snapshot),
+):
+    headers = {"Content-Disposition": f"attachment; filename=webhooks.{format}"}
+    if format == "json":
+        async with conn.execute("SELECT COUNT(*) FROM webhooks") as cursor:
+            headers["X-Total-Count"] = str((await cursor.fetchone())[0])
+    return StreamingResponse(
+        stream_export(conn, format),
+        media_type="application/json" if format == "json" else "text/csv",
+        headers=headers,
     )
+
 
 @app.post("/test")
 async def test_webhook(request: Request, body: bytes = Depends(limited_body)):
@@ -501,6 +534,11 @@ async def test_webhook(request: Request, body: bytes = Depends(limited_body)):
     return {"status": "sent", "response_status": 200, "url": webhook_url, "payload": payload}
 
 
+def replay_record(webhook_id):
+    with database.read_snapshot(DB_PATH) as conn:
+        return conn.execute("SELECT headers, body FROM webhooks WHERE id = ?", (webhook_id,)).fetchone()
+
+
 @app.post("/replay/{webhook_id}")
 async def replay_webhook(
     webhook_id: int, target_url: str = Query(None),
@@ -514,12 +552,7 @@ async def replay_webhook(
             raise HTTPException(400, "A replay URL is required") from None
     target_url = replay_destination(target_url)
 
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("SELECT headers, body FROM webhooks WHERE id = ?", (webhook_id,))
-    row = c.fetchone()
-    conn.close()
-    
+    row = await asyncio.to_thread(replay_record, webhook_id)
     if not row:
         raise HTTPException(status_code=404, detail=f"Webhook {webhook_id} not found")
         
@@ -552,15 +585,11 @@ async def replay_webhook(
 
 @app.post("/clear")
 async def clear_logs(_=Depends(require_admin)):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("DELETE FROM webhooks")
-    conn.commit()
-    conn.close()
+    await app.state.writer.execute("DELETE FROM webhooks")
     return {"status": "cleared"}
 
 @app.get("/config")
-async def get_config():
+def get_config():
     """Get current configuration status"""
     return {
         "forwarding_enabled": bool(FORWARD_WEBHOOK_URL),
@@ -572,33 +601,23 @@ async def get_config():
 def get_total_webhook_count():
     """Get total count of webhooks received"""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
-        c.execute("SELECT COUNT(*) FROM webhooks")
-        count = c.fetchone()[0]
-        conn.close()
-        return count
-    except:
+        with database.read_snapshot(DB_PATH) as conn:
+            return conn.execute("SELECT COUNT(*) FROM webhooks").fetchone()[0]
+    except sqlite3.Error:
         return 0
 
 @app.get("/webhooks")
-async def list_webhooks(request: Request, limit: int = Query(50, ge=1, le=100), _: bool = Depends(verify_frontend_password)):
+def list_webhooks(request: Request, limit: int = Query(50, ge=1, le=100), _: bool = Depends(verify_frontend_password)):
     """List available webhooks for replay testing"""
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    
-    c.execute("SELECT COUNT(*) FROM webhooks")
-    total_count = c.fetchone()[0]
-    
-    c.execute("""
-        SELECT id, timestamp, body, headers 
-        FROM webhooks 
-        ORDER BY timestamp DESC 
-        LIMIT ?
-    """, (limit,))
-    
+    with database.read_snapshot(DB_PATH) as conn:
+        total_count = conn.execute("SELECT COUNT(*) FROM webhooks").fetchone()[0]
+        rows = conn.execute("""
+            SELECT id, timestamp, body, headers FROM webhooks
+            ORDER BY timestamp DESC, id DESC LIMIT ?
+        """, (limit,)).fetchall()
+
     webhooks = []
-    for row in c.fetchall():
+    for row in rows:
         webhook_id, timestamp, body, headers = row
         
         preview = display_body(body)
@@ -614,8 +633,6 @@ async def list_webhooks(request: Request, limit: int = Query(50, ge=1, le=100), 
             "content_type": content_type,
             "size_bytes": len(body) if isinstance(body, bytes) else len(body.encode("utf-8"))
         })
-    
-    conn.close()
     
     return {
         "webhooks": webhooks,
