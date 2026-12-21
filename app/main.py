@@ -3,6 +3,8 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from fastapi.security import HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from datetime import datetime
 import asyncio
 import aiosqlite
@@ -63,7 +65,40 @@ async def lifespan(app: FastAPI):
         yield
 
 
+async def cache_policy(path: str, query: bytes, status: int) -> str:
+    if status not in (200, 206, 304):
+        return "no-store"
+    if path in ("/", "/logs/view"):
+        return "no-cache, private"
+    if path.startswith("/static/"):
+        if query.startswith(b"v="):
+            current = await asyncio.to_thread(asset, path)
+            if current == f"{path}?{query.decode('latin-1')}":
+                return "public, max-age=31536000, immutable"
+        return "no-cache"
+    return "no-store"
+
+
+class CacheControlMiddleware:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_response(message: Message):
+            if message["type"] == "http.response.start":
+                policy = await cache_policy(scope["path"], scope["query_string"], message["status"])
+                MutableHeaders(scope=message)["Cache-Control"] = policy
+            await send(message)
+
+        await self.app(scope, receive, send_response)
+
+
 app = FastAPI(title="Webhook Catcher", lifespan=lifespan)
+app.add_middleware(CacheControlMiddleware)
 
 
 @app.api_route(MANIFEST_URL, methods=["GET", "HEAD"], include_in_schema=False)
